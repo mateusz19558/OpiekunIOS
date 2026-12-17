@@ -388,6 +388,12 @@ public struct RemoteDesktopView: View {
 
     // Mouse & Click states
     @State private var selectedMouseAction: String = "click"
+    @State private var isTouchpadMode: Bool = false
+    @State private var cursorNormInCrop: CGPoint = CGPoint(x: 0.5, y: 0.5)
+    @State private var showCursorIndicator: Bool = false
+    @State private var lastDragLocation: CGPoint?
+    @State private var isDraggingMouse: Bool = false
+    @State private var lastMoveSentTime: Date = .distantPast
     @State private var tapRippleLocation: CGPoint?
     @State private var showRipple: Bool = false
 
@@ -415,10 +421,30 @@ public struct RemoteDesktopView: View {
                                             .contentShape(Rectangle())
                                             .gesture(
                                                 DragGesture(minimumDistance: 0)
+                                                    .onChanged { value in
+                                                        handleScreenDragChanged(value, in: imgGeo.size)
+                                                    }
                                                     .onEnded { value in
-                                                        handleScreenTap(at: value.location, in: imgGeo.size)
+                                                        handleScreenDragEnded(value, in: imgGeo.size)
                                                     }
                                             )
+
+                                        if showCursorIndicator || isTouchpadMode {
+                                            let cursorPoint = displayPoint(fromCropNorm: cursorNormInCrop, in: imgGeo.size)
+                                            ZStack {
+                                                Circle()
+                                                    .fill(Color(hex: 0x38bdf8).opacity(0.28))
+                                                    .frame(width: 24, height: 24)
+                                                Circle()
+                                                    .stroke(Color.white, lineWidth: 2)
+                                                    .frame(width: 14, height: 14)
+                                                Circle()
+                                                    .fill(Color(hex: 0x38bdf8))
+                                                    .frame(width: 6, height: 6)
+                                            }
+                                            .position(cursorPoint)
+                                            .allowsHitTesting(false)
+                                        }
 
                                         if showRipple, let ripple = tapRippleLocation {
                                             Circle()
@@ -426,6 +452,7 @@ public struct RemoteDesktopView: View {
                                                 .frame(width: 34, height: 34)
                                                 .position(ripple)
                                                 .transition(.scale.combined(with: .opacity))
+                                                .allowsHitTesting(false)
                                         }
                                     }
                                 }
@@ -625,10 +652,27 @@ public struct RemoteDesktopView: View {
                             }
 
                             // Mouse actions row
-                            HStack(spacing: 10) {
+                            HStack(spacing: 8) {
                                 mouseActionButton(title: "LPM", icon: "cursorarrow.click", action: "click")
-                                mouseActionButton(title: "PPM (Prawy)", icon: "cursorarrow.click.badge.shapes", action: "right_click")
-                                mouseActionButton(title: "2x Klik", icon: "cursorarrow.rays", action: "double_click")
+                                mouseActionButton(title: "PPM", icon: "cursorarrow.click.badge.shapes", action: "right_click")
+                                mouseActionButton(title: "2x", icon: "cursorarrow.rays", action: "double_click")
+
+                                Button {
+                                    isTouchpadMode.toggle()
+                                    showCursorIndicator = isTouchpadMode
+                                    HapticService.shared.selection()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: isTouchpadMode ? "hand.draw.fill" : "hand.point.up.left.fill")
+                                        Text(isTouchpadMode ? "Gładzik" : "Dotyk")
+                                    }
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 7)
+                                    .background(isTouchpadMode ? AppColors.accentPurple : Color(hex: 0x374151))
+                                    .cornerRadius(8)
+                                }
 
                                 Spacer()
 
@@ -639,12 +683,12 @@ public struct RemoteDesktopView: View {
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: showKeyboardBar ? "keyboard.chevron.compact.down" : "keyboard")
-                                        Text(showKeyboardBar ? "Schowaj" : "Klawiatura")
+                                        Text(showKeyboardBar ? "Ukryj" : "Klaw.")
                                     }
-                                    .font(.system(size: 12, weight: .bold))
+                                    .font(.system(size: 11, weight: .bold))
                                     .foregroundColor(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
                                     .background(showKeyboardBar ? Color(hex: 0x0284c7) : Color(hex: 0x374151))
                                     .cornerRadius(8)
                                 }
@@ -696,47 +740,125 @@ public struct RemoteDesktopView: View {
         return UIImage(cgImage: croppedCG, scale: image.scale, orientation: .right)
     }
 
-    private func handleScreenTap(at location: CGPoint, in size: CGSize) {
+    private func cropNorm(fromDisplayLocation location: CGPoint, in size: CGSize) -> CGPoint {
+        let xDisp = min(max(Double(location.x / size.width), 0.0), 1.0)
+        let yDisp = min(max(Double(location.y / size.height), 0.0), 1.0)
+        // Map back from 90° CW rotated view to cropped monitor coordinates
+        return CGPoint(x: yDisp, y: 1.0 - xDisp)
+    }
+
+    private func displayPoint(fromCropNorm cropNorm: CGPoint, in size: CGSize) -> CGPoint {
+        let xDisp = 1.0 - cropNorm.y
+        let yDisp = cropNorm.x
+        return CGPoint(x: xDisp * size.width, y: yDisp * size.height)
+    }
+
+    private func virtualNorm(fromCropNorm cropNorm: CGPoint) -> (Double, Double) {
+        let normX: Double
+        switch selectedMonitor {
+        case .all:
+            normX = Double(cropNorm.x)
+        case .monitor1:
+            normX = Double(cropNorm.x) * 0.5
+        case .monitor2:
+            normX = 0.5 + Double(cropNorm.x) * 0.5
+        }
+        return (normX, Double(cropNorm.y))
+    }
+
+    private func handleScreenDragChanged(_ value: DragGesture.Value, in size: CGSize) {
         guard size.width > 0 && size.height > 0 else { return }
 
+        let dist = hypot(value.translation.width, value.translation.height)
+        if dist >= 6 {
+            isDraggingMouse = true
+            showCursorIndicator = true
+        }
+
+        if isTouchpadMode {
+            if let prev = lastDragLocation {
+                let dx = value.location.x - prev.x
+                let dy = value.location.y - prev.y
+                let sensitivity = 1.25
+                let du = (dy / size.height) * sensitivity
+                let dv = (-dx / size.width) * sensitivity
+                cursorNormInCrop = CGPoint(
+                    x: min(max(cursorNormInCrop.x + du, 0.0), 1.0),
+                    y: min(max(cursorNormInCrop.y + dv, 0.0), 1.0)
+                )
+            }
+            lastDragLocation = value.location
+        } else if isDraggingMouse {
+            cursorNormInCrop = cropNorm(fromDisplayLocation: value.location, in: size)
+        }
+
+        // Throttle live cursor move packets (~65ms)
+        if isDraggingMouse && Date().timeIntervalSince(lastMoveSentTime) >= 0.065 {
+            lastMoveSentTime = Date()
+            let (normX, normY) = virtualNorm(fromCropNorm: cursorNormInCrop)
+            Task {
+                await viewModel.sendRemoteMouse(x: normX, y: normY, action: "move")
+            }
+        }
+    }
+
+    private func handleScreenDragEnded(_ value: DragGesture.Value, in size: CGSize) {
+        defer {
+            lastDragLocation = nil
+            isDraggingMouse = false
+        }
+        guard size.width > 0 && size.height > 0 else { return }
+
+        let dist = hypot(value.translation.width, value.translation.height)
+        if dist < 8 {
+            // Short tap -> Click
+            if !isTouchpadMode {
+                cursorNormInCrop = cropNorm(fromDisplayLocation: value.location, in: size)
+            }
+            let ripplePos = displayPoint(fromCropNorm: cursorNormInCrop, in: size)
+            triggerRipple(at: ripplePos)
+
+            let (normX, normY) = virtualNorm(fromCropNorm: cursorNormInCrop)
+            let action = selectedMouseAction
+            HapticService.shared.impact(.light)
+
+            Task {
+                await viewModel.sendRemoteMouse(x: normX, y: normY, action: action)
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                if let img = try? await APIService.shared.fetchRemoteScreen(quality: 50, profile: viewModel.profile) {
+                    await MainActor.run {
+                        self.rawImage = img
+                        self.displayImage = self.processRemoteImage(img, monitor: self.selectedMonitor)
+                    }
+                }
+            }
+
+            if selectedMouseAction != "click" {
+                selectedMouseAction = "click"
+            }
+        } else {
+            // Final move position at end of finger slide
+            let (normX, normY) = virtualNorm(fromCropNorm: cursorNormInCrop)
+            Task {
+                await viewModel.sendRemoteMouse(x: normX, y: normY, action: "move")
+            }
+            if !isTouchpadMode {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    if !isDraggingMouse && !isTouchpadMode {
+                        showCursorIndicator = false
+                    }
+                }
+            }
+        }
+    }
+
+    private func triggerRipple(at location: CGPoint) {
         tapRippleLocation = location
         withAnimation(.easeOut(duration: 0.3)) {
             showRipple = true
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             showRipple = false
-        }
-
-        // Coordinates on the rotated (90° CW) portrait display
-        let xDisp = min(max(Double(location.x / size.width), 0.0), 1.0)
-        let yDisp = min(max(Double(location.y / size.height), 0.0), 1.0)
-
-        // Map back from 90° CW rotated view to cropped monitor coordinates
-        let u = yDisp
-        let v = 1.0 - xDisp
-
-        // Map from cropped monitor slice to full virtual screen coordinates
-        let normX: Double
-        switch selectedMonitor {
-        case .all:
-            normX = u
-        case .monitor1:
-            normX = u * 0.5
-        case .monitor2:
-            normX = 0.5 + u * 0.5
-        }
-        let normY = v
-
-        let action = selectedMouseAction
-        HapticService.shared.impact(.light)
-
-        Task {
-            await viewModel.sendRemoteMouse(x: normX, y: normY, action: action)
-        }
-
-        // Reset to default click after special right/double click
-        if selectedMouseAction != "click" {
-            selectedMouseAction = "click"
         }
     }
 
@@ -783,7 +905,7 @@ public struct RemoteDesktopView: View {
                         self.displayImage = self.processRemoteImage(img, monitor: self.selectedMonitor)
                     }
                 }
-                try? await Task.sleep(nanoseconds: 700_000_000)
+                try? await Task.sleep(nanoseconds: 250_000_000)
             }
         }
     }
