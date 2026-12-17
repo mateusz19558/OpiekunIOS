@@ -770,7 +770,7 @@ public struct RemoteDesktopView: View {
         guard size.width > 0 && size.height > 0 else { return }
 
         let dist = hypot(value.translation.width, value.translation.height)
-        if dist >= 6 {
+        if dist >= 8 {
             isDraggingMouse = true
             showCursorIndicator = true
         }
@@ -811,9 +811,9 @@ public struct RemoteDesktopView: View {
 
         let dist = hypot(value.translation.width, value.translation.height)
         if dist < 8 {
-            // Short tap -> Click
+            // Short tap -> Click at exact initial touch point (startLocation)
             if !isTouchpadMode {
-                cursorNormInCrop = cropNorm(fromDisplayLocation: value.location, in: size)
+                cursorNormInCrop = cropNorm(fromDisplayLocation: value.startLocation, in: size)
             }
             let ripplePos = displayPoint(fromCropNorm: cursorNormInCrop, in: size)
             triggerRipple(at: ripplePos)
