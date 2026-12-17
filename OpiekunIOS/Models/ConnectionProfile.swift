@@ -77,10 +77,13 @@ public struct ConnectionProfile: Identifiable, Codable, Equatable, Sendable {
 
     // Obliczony adres zdalny
     public var cleanRemoteURLString: String {
-        let clean = remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        var clean = remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return "" }
+        while clean.hasSuffix("/") {
+            clean.removeLast()
+        }
         if clean.lowercased().hasPrefix("http://") || clean.lowercased().hasPrefix("https://") {
-            return clean.hasSuffix("/") ? String(clean.dropLast()) : clean
+            return clean
         }
         return "https://\(clean)"
     }

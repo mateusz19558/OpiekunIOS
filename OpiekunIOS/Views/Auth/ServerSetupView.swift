@@ -255,9 +255,10 @@ public struct ServerSetupView: View {
 
     private func handleScannedCode(_ code: String) {
         HapticService.shared.notification(.success)
-        if let url = URL(string: code) {
-            if code.contains("trycloudflare") || code.contains("ngrok") {
-                self.remoteURL = code
+        let cleanCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: cleanCode) {
+            if cleanCode.lowercased().hasPrefix("https://") || cleanCode.contains("trycloudflare") || cleanCode.contains("ngrok") {
+                self.remoteURL = cleanCode
             } else {
                 if let hostStr = url.host {
                     self.host = hostStr
@@ -267,7 +268,7 @@ public struct ServerSetupView: View {
                 }
             }
         } else {
-            self.host = code
+            self.host = cleanCode
         }
     }
 
@@ -278,16 +279,25 @@ public struct ServerSetupView: View {
         viewModel.profile.port = p
         viewModel.profile.remoteURL = remoteURL
         viewModel.profile.mode = mode
+        viewModel.profile.isRemoteFallbackActive = (mode == .remote)
         viewModel.profile.pin = pin
         viewModel.profile.useHttps = useHttps
         HapticService.shared.notification(.success)
+
+        if viewModel.isAuthenticated {
+            viewModel.stopLiveStream()
+            Task {
+                await viewModel.refreshStatus()
+                viewModel.startLiveStream()
+            }
+        }
     }
 
     private func testConnection() {
         isTesting = true
         testResult = nil
 
-        let testProfile = ConnectionProfile(
+        var testProfile = ConnectionProfile(
             name: profileName,
             host: host,
             port: Int(port) ?? 5050,
@@ -296,12 +306,13 @@ public struct ServerSetupView: View {
             pin: pin,
             useHttps: useHttps
         )
+        testProfile.isRemoteFallbackActive = (mode == .remote)
 
         Task {
             do {
-                let status = try await APIService.shared.getStatus(profile: testProfile)
+                let (status, usedProfile) = try await APIService.shared.getStatusWithResolvedProfile(profile: testProfile)
                 isTesting = false
-                let connType = testProfile.isCurrentlyUsingRemote ? "Zdalne (LTE/Tunel)" : "Lokalne (Wi-Fi)"
+                let connType = usedProfile.isCurrentlyUsingRemote ? "Zdalne (LTE/Tunel)" : "Lokalne (Wi-Fi)"
                 testResult = "Połączono z sukcesem! [\(connType)] Użytkownik PC: \(status.activeUserName)"
                 HapticService.shared.notification(.success)
             } catch {

@@ -34,6 +34,24 @@ public final class GuardianViewModel: ObservableObject {
 
         setupSSE()
         setupNotificationHandling()
+        setupFallbackObserver()
+    }
+
+    private func setupFallbackObserver() {
+        NotificationCenter.default.publisher(for: .opiekunConnectionFallbackChanged)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] notification in
+                guard let self = self,
+                      let newFallback = notification.object as? Bool,
+                      self.profile.mode == .auto,
+                      self.profile.isRemoteFallbackActive != newFallback else { return }
+                self.profile.isRemoteFallbackActive = newFallback
+                if self.isAuthenticated {
+                    self.stopLiveStream()
+                    self.startLiveStream()
+                }
+            }
+            .store(in: &cancellables)
     }
 
     private func saveProfile() {
@@ -110,24 +128,6 @@ public final class GuardianViewModel: ObservableObject {
                 return false
             }
         } catch {
-            // Spróbuj przełączyć na tryb zdalny jeśli w trybie auto
-            if profile.mode == .auto && !profile.cleanRemoteURLString.isEmpty && !profile.isRemoteFallbackActive {
-                profile.isRemoteFallbackActive = true
-                do {
-                    let valid = try await APIService.shared.verifyPin(pin: pin, profile: profile)
-                    isLoading = false
-                    if valid {
-                        profile.pin = pin
-                        saveProfile()
-                        isAuthenticated = true
-                        HapticService.shared.notification(.success)
-                        await refreshStatus()
-                        startLiveStream()
-                        return true
-                    }
-                } catch { }
-            }
-
             isLoading = false
             HapticService.shared.notification(.error)
             errorMessage = error.localizedDescription
@@ -156,24 +156,15 @@ public final class GuardianViewModel: ObservableObject {
 
     public func refreshStatus() async {
         do {
-            let fetched = try await APIService.shared.getStatus(profile: profile)
+            let (fetched, usedProfile) = try await APIService.shared.getStatusWithResolvedProfile(profile: profile)
+            if self.profile.mode == .auto && self.profile.isRemoteFallbackActive != usedProfile.isRemoteFallbackActive {
+                self.profile.isRemoteFallbackActive = usedProfile.isRemoteFallbackActive
+                self.stopLiveStream()
+                self.startLiveStream()
+            }
             self.status = fetched
             self.isConnected = true
         } catch {
-            // Inteligentne automatyczne przełączanie: Dom <-> Poza domem (LTE)
-            if profile.mode == .auto && !profile.cleanRemoteURLString.isEmpty {
-                var testProfile = profile
-                testProfile.isRemoteFallbackActive = !profile.isRemoteFallbackActive
-                do {
-                    let fetched = try await APIService.shared.getStatus(profile: testProfile)
-                    self.profile.isRemoteFallbackActive = testProfile.isRemoteFallbackActive
-                    self.status = fetched
-                    self.isConnected = true
-                    self.stopLiveStream()
-                    self.startLiveStream()
-                    return
-                } catch { }
-            }
             self.isConnected = false
         }
     }

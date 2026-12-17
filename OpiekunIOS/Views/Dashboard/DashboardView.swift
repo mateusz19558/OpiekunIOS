@@ -343,14 +343,48 @@ public struct RemoteModeCard: View {
     }
 }
 
+// MARK: - Remote Monitor Selection
+private enum RemoteMonitorSelection: Int, CaseIterable {
+    case all = 0
+    case monitor1 = 1
+    case monitor2 = 2
+
+    var shortLabel: String {
+        switch self {
+        case .all: return "Wszystkie"
+        case .monitor1: return "Monitor 1"
+        case .monitor2: return "Monitor 2"
+        }
+    }
+
+    var badgeLabel: String {
+        switch self {
+        case .all: return "1+2"
+        case .monitor1: return "M1"
+        case .monitor2: return "M2"
+        }
+    }
+
+    func next() -> RemoteMonitorSelection {
+        let allCases = Self.allCases
+        let nextIndex = (self.rawValue + 1) % allCases.count
+        return allCases[nextIndex]
+    }
+}
+
 // MARK: - Remote Desktop Interactive Screen & Control View
 public struct RemoteDesktopView: View {
     @ObservedObject var viewModel: GuardianViewModel
     @Environment(\.dismiss) private var dismiss
 
-    @State private var currentImage: UIImage?
+    @State private var rawImage: UIImage?
+    @State private var displayImage: UIImage?
     @State private var isStreaming: Bool = false
     @State private var streamTask: Task<Void, Never>?
+
+    // Monitor selection & hidden menu
+    @State private var selectedMonitor: RemoteMonitorSelection = .all
+    @State private var showMenu: Bool = false
 
     // Mouse & Click states
     @State private var selectedMouseAction: String = "click"
@@ -365,55 +399,18 @@ public struct RemoteDesktopView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                // Top Navigation & Status Bar
-                HStack {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(Color(hex: 0x22c55e))
-                            .frame(width: 8, height: 8)
-                        Text("ZDALNY PULPIT PC")
-                            .font(.system(size: 13, weight: .black))
-                            .foregroundColor(.white)
+            // Full-Screen Vertical (Rotated 90°) Interactive Screen Canvas
+            GeometryReader { _ in
+                ZStack {
+                    Color.black
 
-                        if viewModel.status.blockRemoteInput == true {
-                            Text("MYSZ DZIECKA: BLOK")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(AppColors.accentRed)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(AppColors.accentRed.opacity(0.2))
-                                .cornerRadius(4)
-                        }
-                    }
-
-                    Spacer()
-
-                    Button {
-                        stopStreaming()
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 24))
-                            .foregroundColor(Color.white.opacity(0.8))
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(Color(hex: 0x111827))
-
-                // Interactive Screen Canvas
-                GeometryReader { geo in
-                    ZStack {
-                        Color.black
-
-                        if let img = currentImage {
-                            Image(uiImage: img)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .overlay(
-                                    GeometryReader { imgGeo in
+                    if let img = displayImage {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .overlay(
+                                GeometryReader { imgGeo in
+                                    ZStack {
                                         Color.clear
                                             .contentShape(Rectangle())
                                             .gesture(
@@ -422,111 +419,243 @@ public struct RemoteDesktopView: View {
                                                         handleScreenTap(at: value.location, in: imgGeo.size)
                                                     }
                                             )
+
+                                        if showRipple, let ripple = tapRippleLocation {
+                                            Circle()
+                                                .stroke(Color(hex: 0x38bdf8), lineWidth: 2.5)
+                                                .frame(width: 34, height: 34)
+                                                .position(ripple)
+                                                .transition(.scale.combined(with: .opacity))
+                                        }
                                     }
-                                )
-                        } else {
-                            VStack(spacing: 12) {
-                                ProgressView().tint(.white).scaleEffect(1.3)
-                                Text("Łączenie z ekranem PC...")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundColor(.white.opacity(0.7))
-                            }
+                                }
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        VStack(spacing: 12) {
+                            ProgressView().tint(.white).scaleEffect(1.3)
+                            Text("Łączenie z ekranem PC...")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.white.opacity(0.7))
                         }
-
-                        // Tap Ripple Effect
-                        if showRipple, let ripple = tapRippleLocation {
-                            Circle()
-                                .stroke(Color(hex: 0x38bdf8), lineWidth: 2)
-                                .frame(width: 32, height: 32)
-                                .position(ripple)
-                                .transition(.scale.combined(with: .opacity))
-                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
+            }
+            .ignoresSafeArea()
 
-                // Keyboard Input Drawer (if open)
-                if showKeyboardBar {
-                    HStack(spacing: 8) {
-                        TextField("Wpisz tekst do wysłania na PC...", text: $inputText)
-                            .textFieldStyle(.plain)
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color(hex: 0x1f2937))
-                            .cornerRadius(8)
+            // Floating Minimal Pill (when menu is hidden)
+            if !showMenu {
+                VStack {
+                    HStack {
+                        Spacer()
 
-                        Button {
-                            guard !inputText.isEmpty else { return }
-                            let textToSend = inputText
-                            inputText = ""
-                            Task {
-                                await viewModel.sendRemoteKeyboard(text: textToSend)
-                            }
-                        } label: {
-                            Text("Wyślij")
-                                .font(.system(size: 13, weight: .bold))
+                        HStack(spacing: 0) {
+                            Button {
+                                cycleMonitor()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "display")
+                                        .font(.system(size: 12, weight: .bold))
+                                    Text(selectedMonitor.badgeLabel)
+                                        .font(.system(size: 11, weight: .heavy))
+                                }
                                 .foregroundColor(.white)
-                                .padding(.horizontal, 14)
+                                .padding(.horizontal, 11)
                                 .padding(.vertical, 8)
-                                .background(Color(hex: 0x0284c7))
-                                .cornerRadius(8)
+                            }
+
+                            Rectangle()
+                                .fill(Color.white.opacity(0.2))
+                                .frame(width: 1, height: 18)
+
+                            Button {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    showMenu = true
+                                }
+                                HapticService.shared.impact(.light)
+                            } label: {
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                            }
                         }
+                        .background(Color(hex: 0x111827).opacity(0.78))
+                        .background(.ultraThinMaterial)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color(hex: 0x111827))
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+
+                    Spacer()
                 }
+                .transition(.opacity)
+            }
 
-                // Control Toolbar
-                VStack(spacing: 6) {
-                    // Quick special keys row
-                    HStack(spacing: 8) {
-                        toolbarKeyButton(title: "Enter ↵") {
-                            Task { await viewModel.sendRemoteKeyboard(key: "enter") }
-                        }
-                        toolbarKeyButton(title: "⌫ Kasuj") {
-                            Task { await viewModel.sendRemoteKeyboard(key: "backspace") }
-                        }
-                        toolbarKeyButton(title: "Esc") {
-                            Task { await viewModel.sendRemoteKeyboard(key: "esc") }
-                        }
-                        toolbarKeyButton(title: "Tab ⇥") {
-                            Task { await viewModel.sendRemoteKeyboard(key: "tab") }
-                        }
-                        toolbarKeyButton(title: "🪟 Pulpit") {
-                            Task { await viewModel.sendRemoteKeyboard(key: "win_d") }
-                        }
-                    }
-
-                    // Mouse actions row
+            // Hidden Menu Overlay (Top Bar + Bottom Controls)
+            if showMenu {
+                VStack(spacing: 0) {
+                    // Top Navigation, Monitor Switcher & Status Bar
                     HStack(spacing: 10) {
-                        mouseActionButton(title: "LPM", icon: "cursorarrow.click", action: "click")
-                        mouseActionButton(title: "PPM (Prawy)", icon: "cursorarrow.click.badge.shapes", action: "right_click")
-                        mouseActionButton(title: "2x Klik", icon: "cursorarrow.rays", action: "double_click")
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(Color(hex: 0x22c55e))
+                                .frame(width: 8, height: 8)
+                            Text("ZDALNY PULPIT")
+                                .font(.system(size: 12, weight: .black))
+                                .foregroundColor(.white)
+
+                            if viewModel.status.blockRemoteInput == true {
+                                Text("BLOK")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(AppColors.accentRed)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(AppColors.accentRed.opacity(0.2))
+                                    .cornerRadius(4)
+                            }
+                        }
 
                         Spacer()
 
+                        // Monitor selector button
                         Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                showKeyboardBar.toggle()
-                            }
+                            cycleMonitor()
                         } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: showKeyboardBar ? "keyboard.chevron.compact.down" : "keyboard")
-                                Text(showKeyboardBar ? "Schowaj" : "Klawiatura")
+                                Image(systemName: "display")
+                                Text(selectedMonitor.shortLabel)
                             }
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 11, weight: .bold))
                             .foregroundColor(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(showKeyboardBar ? Color(hex: 0x0284c7) : Color(hex: 0x374151))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(hex: 0x0284c7))
                             .cornerRadius(8)
                         }
+
+                        // Hide menu button
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                showKeyboardBar = false
+                                showMenu = false
+                            }
+                            HapticService.shared.impact(.light)
+                        } label: {
+                            Image(systemName: "chevron.up.circle.fill")
+                                .font(.system(size: 22))
+                                .foregroundColor(Color.white.opacity(0.75))
+                        }
+
+                        // Close remote session
+                        Button {
+                            stopStreaming()
+                            dismiss()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 22))
+                                .foregroundColor(AppColors.accentRed.opacity(0.9))
+                        }
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color(hex: 0x111827).opacity(0.92))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+
+                    Spacer()
+
+                    // Bottom Control Panel
+                    VStack(spacing: 0) {
+                        // Keyboard Input Drawer (if open)
+                        if showKeyboardBar {
+                            HStack(spacing: 8) {
+                                TextField("Wpisz tekst do wysłania na PC...", text: $inputText)
+                                    .textFieldStyle(.plain)
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(Color(hex: 0x1f2937))
+                                    .cornerRadius(8)
+
+                                Button {
+                                    guard !inputText.isEmpty else { return }
+                                    let textToSend = inputText
+                                    inputText = ""
+                                    Task {
+                                        await viewModel.sendRemoteKeyboard(text: textToSend)
+                                    }
+                                } label: {
+                                    Text("Wyślij")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(Color(hex: 0x0284c7))
+                                        .cornerRadius(8)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color(hex: 0x111827).opacity(0.92))
+                        }
+
+                        // Control Toolbar
+                        VStack(spacing: 6) {
+                            // Quick special keys row
+                            HStack(spacing: 8) {
+                                toolbarKeyButton(title: "Enter ↵") {
+                                    Task { await viewModel.sendRemoteKeyboard(key: "enter") }
+                                }
+                                toolbarKeyButton(title: "⌫ Kasuj") {
+                                    Task { await viewModel.sendRemoteKeyboard(key: "backspace") }
+                                }
+                                toolbarKeyButton(title: "Esc") {
+                                    Task { await viewModel.sendRemoteKeyboard(key: "esc") }
+                                }
+                                toolbarKeyButton(title: "Tab ⇥") {
+                                    Task { await viewModel.sendRemoteKeyboard(key: "tab") }
+                                }
+                                toolbarKeyButton(title: "🪟 Pulpit") {
+                                    Task { await viewModel.sendRemoteKeyboard(key: "win_d") }
+                                }
+                            }
+
+                            // Mouse actions row
+                            HStack(spacing: 10) {
+                                mouseActionButton(title: "LPM", icon: "cursorarrow.click", action: "click")
+                                mouseActionButton(title: "PPM (Prawy)", icon: "cursorarrow.click.badge.shapes", action: "right_click")
+                                mouseActionButton(title: "2x Klik", icon: "cursorarrow.rays", action: "double_click")
+
+                                Spacer()
+
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        showKeyboardBar.toggle()
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: showKeyboardBar ? "keyboard.chevron.compact.down" : "keyboard")
+                                        Text(showKeyboardBar ? "Schowaj" : "Klawiatura")
+                                    }
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(showKeyboardBar ? Color(hex: 0x0284c7) : Color(hex: 0x374151))
+                                    .cornerRadius(8)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color(hex: 0x111827).opacity(0.92))
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color(hex: 0x111827))
             }
         }
         .onAppear {
@@ -535,6 +664,36 @@ public struct RemoteDesktopView: View {
         .onDisappear {
             stopStreaming()
         }
+    }
+
+    private func cycleMonitor() {
+        selectedMonitor = selectedMonitor.next()
+        HapticService.shared.selection()
+        if let raw = rawImage {
+            displayImage = processRemoteImage(raw, monitor: selectedMonitor)
+        }
+    }
+
+    private func processRemoteImage(_ image: UIImage, monitor: RemoteMonitorSelection) -> UIImage {
+        guard let cgImage = image.cgImage else { return image }
+        let width = cgImage.width
+        let height = cgImage.height
+
+        let croppedCG: CGImage
+        switch monitor {
+        case .all:
+            croppedCG = cgImage
+        case .monitor1:
+            let rect = CGRect(x: 0, y: 0, width: width / 2, height: height)
+            croppedCG = cgImage.cropping(to: rect) ?? cgImage
+        case .monitor2:
+            let half = width / 2
+            let rect = CGRect(x: half, y: 0, width: width - half, height: height)
+            croppedCG = cgImage.cropping(to: rect) ?? cgImage
+        }
+
+        // Rotate 90° clockwise so the landscape desktop fills the vertical (portrait) iPhone screen
+        return UIImage(cgImage: croppedCG, scale: image.scale, orientation: .right)
     }
 
     private func handleScreenTap(at location: CGPoint, in size: CGSize) {
@@ -548,8 +707,25 @@ public struct RemoteDesktopView: View {
             showRipple = false
         }
 
-        let normX = min(max(Double(location.x / size.width), 0.0), 1.0)
-        let normY = min(max(Double(location.y / size.height), 0.0), 1.0)
+        // Coordinates on the rotated (90° CW) portrait display
+        let xDisp = min(max(Double(location.x / size.width), 0.0), 1.0)
+        let yDisp = min(max(Double(location.y / size.height), 0.0), 1.0)
+
+        // Map back from 90° CW rotated view to cropped monitor coordinates
+        let u = yDisp
+        let v = 1.0 - xDisp
+
+        // Map from cropped monitor slice to full virtual screen coordinates
+        let normX: Double
+        switch selectedMonitor {
+        case .all:
+            normX = u
+        case .monitor1:
+            normX = u * 0.5
+        case .monitor2:
+            normX = 0.5 + u * 0.5
+        }
+        let normY = v
 
         let action = selectedMouseAction
         HapticService.shared.impact(.light)
@@ -603,7 +779,8 @@ public struct RemoteDesktopView: View {
             while !Task.isCancelled && isStreaming {
                 if let img = try? await APIService.shared.fetchRemoteScreen(quality: 50, profile: viewModel.profile) {
                     await MainActor.run {
-                        self.currentImage = img
+                        self.rawImage = img
+                        self.displayImage = self.processRemoteImage(img, monitor: self.selectedMonitor)
                     }
                 }
                 try? await Task.sleep(nanoseconds: 700_000_000)
